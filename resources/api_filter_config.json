@@ -27,13 +27,13 @@
         "path": "/api/service",
         "method": "POST",
         "reason": "Service creation supported with ORGANIZATION_ACCESS_TOKEN",
-        "operation_ids": ["createService"]
+        "operation_ids": ["createService", "service_create_idp_api"]
       },
       {
         "path": "/api/service/remove",
         "method": "POST", 
         "reason": "Service deletion supported with ORGANIZATION_ACCESS_TOKEN",
-        "operation_ids": ["deleteService"]
+        "operation_ids": ["deleteService", "service_remove_idp_api"]
       }
     ],
     "note": "Only service creation and deletion operations are currently supported with ORGANIZATION_ACCESS_TOKEN. Other IdP API endpoints require different authentication mechanisms."

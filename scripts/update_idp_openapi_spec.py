@@ -2,11 +2,14 @@
 """
 Script to update Authlete IdP OpenAPI spec.
 
-Downloads the latest OpenAPI specification from Authlete IdP API and updates
-the local resources/idp-openapi-spec.{json,yaml} files.
+The IdP no longer publishes its own OpenAPI document, so the IdP operations are
+extracted from the same OpenAPI spec the Authlete SDKs are generated from
+(authlete/openapi spec_next.yaml): every path whose `servers` points to the IdP
+server. The result is written to resources/idp-openapi-spec.{json,yaml}.
 """
 
 import asyncio
+import copy
 import hashlib
 import json
 import os
@@ -17,7 +20,10 @@ from typing import Any
 import httpx
 import yaml
 
-AUTHLETE_IDP_SPEC_URL = "https://login.authlete.com/v3/api-docs"
+# Same source as the Authlete SDKs (.speakeasy/workflow.yaml in authlete-*-sdk)
+AUTHLETE_SPEC_URL = "https://raw.githubusercontent.com/authlete/openapi/refs/heads/main/spec_next.yaml"
+IDP_SERVER_ID = "idp"
+IDP_SERVER_URL = "https://login.authlete.com"
 RESOURCES_DIR = Path(__file__).parent.parent / "resources"
 IDP_OPENAPI_SPEC_FILE = RESOURCES_DIR / "idp-openapi-spec.yaml"
 IDP_OPENAPI_SPEC_JSON_FILE = RESOURCES_DIR / "idp-openapi-spec.json"
@@ -29,22 +35,24 @@ def compute_spec_hash(spec_data: dict) -> str:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
-async def download_idp_openapi_spec(max_retries: int = 3, retry_delay: float = 5.0) -> dict:
-    """Download the IdP OpenAPI spec JSON from Authlete IdP API."""
-    print(f"Downloading IdP OpenAPI spec from {AUTHLETE_IDP_SPEC_URL}...")
+async def download_openapi_spec(max_retries: int = 3, retry_delay: float = 5.0) -> dict:
+    """Download the Authlete OpenAPI spec (YAML) the SDKs are generated from."""
+    print(f"Downloading OpenAPI spec from {AUTHLETE_SPEC_URL}...")
 
     last_error: Exception | None = None
     for attempt in range(1, max_retries + 1):
         try:
             async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
-                response = await client.get(AUTHLETE_IDP_SPEC_URL)
+                response = await client.get(AUTHLETE_SPEC_URL)
                 response.raise_for_status()
 
                 print(f"Downloaded {len(response.content)} bytes")
 
-                spec_data = response.json()
+                spec_data = yaml.safe_load(response.text)
+                if not isinstance(spec_data, dict):
+                    raise ValueError("Downloaded spec is not a mapping")
                 return spec_data
-        except (httpx.HTTPStatusError, httpx.RequestError, ValueError) as exc:
+        except (httpx.HTTPStatusError, httpx.RequestError, yaml.YAMLError, ValueError) as exc:
             last_error = exc
             print(f"Attempt {attempt}/{max_retries} failed: {type(exc).__name__}: {exc}")
             if attempt < max_retries:
@@ -52,8 +60,92 @@ async def download_idp_openapi_spec(max_retries: int = 3, retry_delay: float = 5
                 await asyncio.sleep(retry_delay)
 
     raise RuntimeError(
-        f"Failed to download IdP OpenAPI spec after {max_retries} attempts: {type(last_error).__name__}: {last_error}"
+        f"Failed to download OpenAPI spec after {max_retries} attempts: {type(last_error).__name__}: {last_error}"
     )
+
+
+def _is_idp_server(server: Any) -> bool:
+    if not isinstance(server, dict):
+        return False
+    url = str(server.get("url", "")).rstrip("/")
+    return server.get("x-speakeasy-server-id") == IDP_SERVER_ID or url == IDP_SERVER_URL
+
+
+def _is_idp_path(path_item: dict) -> bool:
+    """True when the path, or any of its operations, is served by the IdP."""
+    servers = list(path_item.get("servers") or [])
+    for operation in path_item.values():
+        if isinstance(operation, dict):
+            servers.extend(operation.get("servers") or [])
+    return any(_is_idp_server(server) for server in servers)
+
+
+def _collect_refs(node: Any, refs: set[str]) -> None:
+    if isinstance(node, dict):
+        ref = node.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/components/"):
+            refs.add(ref)
+        for value in node.values():
+            _collect_refs(value, refs)
+    elif isinstance(node, list):
+        for value in node:
+            _collect_refs(value, refs)
+
+
+def extract_idp_spec(full_spec: dict) -> dict:
+    """Build a standalone OpenAPI document holding only the IdP operations."""
+    paths = {
+        path: copy.deepcopy(item)
+        for path, item in (full_spec.get("paths") or {}).items()
+        if isinstance(item, dict) and _is_idp_path(item)
+    }
+    if not paths:
+        raise RuntimeError(f"No IdP paths (servers: {IDP_SERVER_URL}) found in {AUTHLETE_SPEC_URL}")
+
+    # Copy every component the IdP paths reference, transitively.
+    components_src = full_spec.get("components") or {}
+    components: dict[str, dict] = {}
+    pending: set[str] = set()
+    _collect_refs(paths, pending)
+    seen: set[str] = set()
+    while pending:
+        ref = pending.pop()
+        if ref in seen:
+            continue
+        seen.add(ref)
+        _, _, section, name = ref.split("/", 3)
+        target = (components_src.get(section) or {}).get(name)
+        if target is None:
+            raise RuntimeError(f"Unresolved reference {ref} in IdP paths")
+        components.setdefault(section, {})[name] = copy.deepcopy(target)
+        _collect_refs(target, pending)
+
+    # Keep the security schemes the document's security requirements use.
+    security = copy.deepcopy(full_spec.get("security") or [])
+    schemes_src = components_src.get("securitySchemes") or {}
+    scheme_names = {name for requirement in security for name in requirement}
+    for item in paths.values():
+        for operation in item.values():
+            if isinstance(operation, dict):
+                for requirement in operation.get("security") or []:
+                    scheme_names.update(requirement)
+    for name in sorted(scheme_names):
+        if name in schemes_src:
+            components.setdefault("securitySchemes", {})[name] = copy.deepcopy(schemes_src[name])
+
+    info = copy.deepcopy(full_spec.get("info") or {})
+    info["title"] = f"{info.get('title', 'Authlete API')} (IdP)"
+
+    idp_spec: dict[str, Any] = {
+        "openapi": full_spec.get("openapi", "3.0.3"),
+        "info": info,
+        "servers": [{"url": IDP_SERVER_URL, "description": "IDP Server"}],
+    }
+    if security:
+        idp_spec["security"] = security
+    idp_spec["paths"] = dict(sorted(paths.items()))
+    idp_spec["components"] = {section: dict(sorted(items.items())) for section, items in sorted(components.items())}
+    return idp_spec
 
 
 def save_idp_openapi_spec(spec_data: dict) -> None:
@@ -119,13 +211,9 @@ async def main():
     try:
         print("Starting IdP OpenAPI spec update...")
 
-        # Download the JSON file directly
-        spec_data = await download_idp_openapi_spec()
-
-        # Validate it's a proper OpenAPI spec
-        if "openapi" not in spec_data and "swagger" not in spec_data:
-            print("WARNING: Downloaded data doesn't appear to be an OpenAPI spec")
-            print(f"Keys found: {list(spec_data.keys())}")
+        full_spec = await download_openapi_spec()
+        spec_data = extract_idp_spec(full_spec)
+        print(f"Extracted {len(spec_data['paths'])} IdP paths: {', '.join(spec_data['paths'])}")
 
         existing_spec = load_existing_spec()
         new_spec_hash = compute_spec_hash(spec_data)

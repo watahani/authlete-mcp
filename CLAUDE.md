@@ -62,7 +62,7 @@ uv run python scripts/create_search_database.py  # Create resources/authlete_api
 
 # Update OpenAPI specifications
 uv run python scripts/update_openapi_spec.py      # Update resources/openapi-spec.json from latest Authlete docs
-uv run python scripts/update_idp_openapi_spec.py  # Update resources/idp-openapi-spec.yaml/json from Authlete IdP API
+uv run python scripts/update_idp_openapi_spec.py  # Extract the IdP paths of the SDK OpenAPI spec (authlete/openapi spec_next.yaml) into resources/idp-openapi-spec.yaml/json
 
 # Clean up test services
 uv run python scripts/cleanup_test_services.py  # Delete services with "pytest-" prefix
@@ -122,7 +122,7 @@ For integration testing, the same environment variables from .env are used.
 When implementing new Authlete API tools, please refer to these resource files:
 - `resources/postman_collection.json`: Complete Postman collection with all available Authlete API endpoints, request formats, and expected responses
 - `resources/openapi-spec.json`: OpenAPI specification for Authlete API with detailed schema definitions and parameter descriptions
-- `resources/idp-openapi-spec.yaml/json`: Authlete IdP API OpenAPI specification (service creation/deletion, organization management)
+- `resources/idp-openapi-spec.yaml/json`: Authlete IdP API OpenAPI specification (IdP paths of the SDK OpenAPI spec: service creation/deletion, audit log)
 - `resources/authlete_apis.duckdb`: Search database containing indexed API documentation for fast retrieval
 
 These resources provide authoritative examples of:
@@ -132,10 +132,9 @@ These resources provide authoritative examples of:
 - Expected response formats and status codes
 - Authentication requirements for each endpoint
 
-**IdP API Reference**: The `resources/idp-openapi-spec.yaml/json` contains the complete Authlete IdP API specification including:
-- Service management endpoints (`/api/service`, `/api/service/remove`, etc.)
-- Organization management endpoints (`/api/organization`, `/api/organizationtoken/*`, etc.)
-- Service token operations (`/api/servicetoken/*`)
+**IdP API Reference**: The `resources/idp-openapi-spec.yaml/json` contains the IdP paths (`servers: https://login.authlete.com`) of the OpenAPI spec the Authlete SDKs are generated from (`authlete/openapi` `spec_next.yaml`); the IdP's own `/v3/api-docs` is no longer published. It includes:
+- Service management endpoints (`/api/service`, `/api/service/remove`)
+- Audit log endpoints (`/api/audit/entries`, `/api/audit/types`)
 - Currently only service creation/deletion operations are supported with `ORGANIZATION_ACCESS_TOKEN`
 
 ## Testing Structure
