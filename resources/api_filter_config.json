@@ -13,8 +13,18 @@
       },
       {
         "path": "/api/{serviceId}/service/delete",
-        "method": "DELETE", 
+        "method": "DELETE",
         "reason": "Service deletion requires IdP API with ORGANIZATION_ACCESS_TOKEN"
+      },
+      {
+        "path": "/api/service",
+        "method": "POST",
+        "reason": "IdP operation; indexed from idp-openapi-spec.json as api_type idp"
+      },
+      {
+        "path": "/api/service/remove",
+        "method": "POST",
+        "reason": "IdP operation; indexed from idp-openapi-spec.json as api_type idp"
       }
     ]
   },
