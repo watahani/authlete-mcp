@@ -33,7 +33,6 @@ src/authlete_mcp/
 When implementing new Authlete API tools, please refer to these resource files:
 - `resources/postman_collection.json`: Postman collection for Authlete service and client management APIs including service operations, client operations, and tool-related endpoints
 - `resources/openapi-spec.json`: OpenAPI specification for Authlete API with detailed schema definitions and parameter descriptions
-- `resources/idp-openapi-spec.json`: Authlete IdP API specification for service creation and deletion operations (service create and service remove endpoints only)
 
 These resources provide authoritative examples of:
 - Correct API endpoint URLs and HTTP methods

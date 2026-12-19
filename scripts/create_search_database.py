@@ -44,26 +44,12 @@ class OpenAPISearchDatabase:
             logger.error(f"フィルタ設定ファイルのJSON解析エラー: {e}")
             return {}
 
-    def _should_exclude_endpoint(self, path: str, method: str, api_type: str = "api") -> bool:
+    def _should_exclude_endpoint(self, path: str, method: str) -> bool:
         """エンドポイントが除外対象かどうかを判定"""
-        if api_type == "api":
-            excluded_paths = self.filter_config.get("authlete_api", {}).get("excluded_paths", [])
-            for excluded in excluded_paths:
-                if excluded.get("path") == path and excluded.get("method", "").upper() == method.upper():
-                    logger.info(f"除外対象: {method} {path} - {excluded.get('reason', '')}")
-                    return True
-        return False
-
-    def _should_include_idp_endpoint(self, path: str, method: str, operation_id: str = None) -> bool:
-        """IdP エンドポイントが取り込み対象かどうかを判定"""
-        included_paths = self.filter_config.get("idp_api", {}).get("included_paths", [])
-        for included in included_paths:
-            if included.get("path") == path and included.get("method", "").upper() == method.upper():
-                # operation_id によるフィルタリング（指定されている場合）
-                operation_ids = included.get("operation_ids", [])
-                if operation_ids and operation_id and operation_id not in operation_ids:
-                    continue
-                logger.info(f"取り込み対象: {method} {path} - {included.get('reason', '')}")
+        excluded_paths = self.filter_config.get("authlete_api", {}).get("excluded_paths", [])
+        for excluded in excluded_paths:
+            if excluded.get("path") == path and excluded.get("method", "").upper() == method.upper():
+                logger.info(f"除外対象: {method} {path} - {excluded.get('reason', '')}")
                 return True
         return False
 
@@ -90,7 +76,7 @@ class OpenAPISearchDatabase:
                 responses TEXT, -- JSON as text
                 sample_languages VARCHAR[], -- Available sample code languages
                 sample_codes TEXT, -- JSON object with language -> code mapping
-                api_type VARCHAR NOT NULL DEFAULT 'api', -- 'api' or 'idp'
+                api_type VARCHAR NOT NULL DEFAULT 'api',
                 search_content TEXT NOT NULL, -- Combined searchable text
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
@@ -144,12 +130,11 @@ class OpenAPISearchDatabase:
 
         logger.info("データベーススキーマ作成完了")
 
-    def extract_api_data(self, openapi_spec_path: str, api_type: str = "api") -> list[dict[str, Any]]:
+    def extract_api_data(self, openapi_spec_path: str) -> list[dict[str, Any]]:
         """OpenAPI仕様書からAPI情報を抽出
 
         Args:
             openapi_spec_path: OpenAPI仕様書のパス
-            api_type: API種別 ('api' または 'idp')
 
         Returns:
             API情報のリスト
@@ -180,17 +165,9 @@ class OpenAPISearchDatabase:
                 description = operation.get("description", "")
                 tags = operation.get("tags", [])
 
-                # フィルタリング処理
-                if api_type == "api":
-                    # 除外対象のチェック
-                    if self._should_exclude_endpoint(path, method):
-                        logger.debug(f"除外: {method.upper()} {path}")
-                        continue
-                elif api_type == "idp":
-                    # 取り込み対象のチェック
-                    if not self._should_include_idp_endpoint(path, method, operation_id):
-                        logger.debug(f"対象外: {method.upper()} {path}")
-                        continue
+                if self._should_exclude_endpoint(path, method):
+                    logger.debug(f"除外: {method.upper()} {path}")
+                    continue
 
                 # パラメータ情報の統合
                 parameters = []
@@ -229,7 +206,7 @@ class OpenAPISearchDatabase:
                     method.upper(),
                     " ".join(tags),
                     # API種別も検索対象に含める
-                    f"api_type:{api_type}",
+                    "api_type:api",
                 ]
 
                 # パラメータ名のみ含める（説明は除外してノイズを減らす）
@@ -255,7 +232,7 @@ class OpenAPISearchDatabase:
                         "responses": json.dumps(responses, default=str),
                         "sample_languages": json.dumps(sample_languages),
                         "sample_codes": json.dumps(sample_codes),
-                        "api_type": api_type,
+                        "api_type": "api",
                         "search_content": search_content,
                     }
                 )
@@ -635,7 +612,6 @@ def main():
     """メイン処理"""
     # パス設定
     openapi_spec_path = "resources/openapi-spec.json"
-    idp_openapi_spec_path = "resources/idp-openapi-spec.json"
     db_path = "resources/authlete_apis.duckdb"
 
     # OpenAPI仕様書の存在確認
@@ -651,7 +627,7 @@ def main():
         db.setup_database_schema()
 
         # Authlete API データの抽出と挿入
-        api_data = db.extract_api_data(openapi_spec_path, api_type="api")
+        api_data = db.extract_api_data(openapi_spec_path)
         if not api_data:
             logger.error("Authlete APIデータが抽出できませんでした")
             return 1
@@ -659,24 +635,7 @@ def main():
         db.insert_api_data(api_data)
         logger.info(f"Authlete APIデータ挿入完了: {len(api_data)}件")
 
-        # IdP API データの抽出と挿入（ファイルが存在する場合）
-        if Path(idp_openapi_spec_path).exists():
-            logger.info("IdP API仕様書を処理中...")
-            idp_api_data = db.extract_api_data(idp_openapi_spec_path, api_type="idp")
-            if idp_api_data:
-                # ID衝突を避けるため、既存の最大IDを取得して調整
-                max_id = max(item["id"] for item in api_data)
-                for i, item in enumerate(idp_api_data):
-                    item["id"] = max_id + i + 1
-
-                db.insert_api_data(idp_api_data)
-                logger.info(f"IdP APIデータ挿入完了: {len(idp_api_data)}件")
-            else:
-                logger.warning("IdP APIデータが抽出できませんでした（フィルタリング後に対象なし）")
-        else:
-            logger.warning(f"IdP API仕様書が見つかりません: {idp_openapi_spec_path}")
-
-        # スキーマデータの抽出と挿入（Authlete APIのみ）
+        # スキーマデータの抽出と挿入
         schema_data = db.extract_schema_data(openapi_spec_path)
         if not schema_data:
             logger.warning("スキーマデータが抽出できませんでした")
